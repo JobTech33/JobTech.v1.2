@@ -252,6 +252,26 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .volume .range { max-width: 4.7rem; }
 .playback-error { margin-top: .8rem; color: var(--danger); font-size: .9rem; line-height: 1.45; }
 .queue { display: flex; flex-direction: column; transition: border-color .15s, box-shadow .15s; }
+.queue-tools { display: flex; gap: .45rem; margin-bottom: .65rem; }
+.queue-tools .button { padding-inline: .65rem; white-space: nowrap; }
+.field {
+  min-width: 0;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .55rem .7rem;
+  background: #141a1d;
+  border: 1px solid #414d50;
+  border-radius: .65rem;
+  font: inherit;
+  color: var(--text);
+}
+.field:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#playlist-dialog .field { margin-block: .65rem; }
+#shuffle[aria-pressed="true"] { color: var(--accent-dark); background: var(--accent); }
+@media (max-width: 23rem) {
+  .queue-tools { flex-wrap: wrap; }
+  .queue-tools .button { flex: 1; }
+}
 .queue.file-hover { border-color: var(--accent); box-shadow: 0 0 0 2px #d3f66d40; }
 .count {
   min-width: 1.55rem;
@@ -553,6 +573,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
         <button class="button button-quiet" id="clear-button" type="button" hidden>Clear queue</button>
       </div>
       <div class="queue-body">
+        <div class="queue-tools">
+          <select class="field" id="playlist" aria-label="Active playlist" disabled></select>
+          <button class="button button-secondary" id="new-list" disabled>+ Playlist</button>
+          <button class="button button-quiet remove-action" id="delete-list" hidden>Delete</button>
+        </div>
+        <div class="queue-tools" id="search-tools" hidden>
+          <input class="field" type="search" id="search" placeholder="Search songs or artists" aria-label="Search songs or artists">
+          <button class="button button-secondary" id="shuffle" aria-pressed="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c5 0 7-12 12-12h3m-3-3 3 3-3 3"/></svg>Shuffle
+          </button>
+        </div>
         <div class="empty-state" id="empty-state">
           <div class="empty-icon"><svg class="icon"><use href="#file-audio"/></svg></div>
           <h3>Your queue is empty</h3>
@@ -586,6 +617,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
       <button class="icon-button" type="button" data-close-dialog aria-label="Close track options"><svg class="icon"><use href="#close"/></svg></button>
     </div>
     <div class="track-actions">
+      <button class="button button-menu" type="button" data-track-action="playlist"><svg class="icon"><use href="#plus"/></svg>Add to playlist</button>
       <button class="button button-menu" type="button" data-track-action="next"><svg class="icon"><use href="#play-next"/></svg>Play next</button>
       <button class="button button-menu" type="button" data-track-action="up"><svg class="icon"><use href="#up"/></svg>Move up</button>
       <button class="button button-menu" type="button" data-track-action="down"><svg class="icon"><use href="#down"/></svg>Move down</button>
@@ -593,12 +625,33 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
     </div>
   </dialog>
 
+  <dialog class="dialog" id="playlist-dialog" aria-labelledby="playlist-title">
+    <form id="playlist-form">
+      <h2 id="playlist-title">New playlist</h2>
+      <select class="field" id="destination" aria-label="Destination playlist" hidden></select>
+      <input class="field" id="playlist-name" aria-label="Playlist name" placeholder="Playlist name" maxlength="60" required autofocus>
+      <label id="copy-label"><input type="checkbox" id="copy-queue"> Include current queue</label>
+      <p>Changes are saved in this browser.</p>
+      <div class="dialog-buttons">
+        <button class="button button-secondary" type="button" data-close-dialog>Cancel</button>
+        <button class="button button-primary" id="save-list">Create</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dialog" id="delete-dialog" aria-labelledby="delete-title">
+    <h2 id="delete-title">Delete playlist?</h2>
+    <p>Other playlists and original files will stay intact.</p>
+    <form method="dialog" class="dialog-buttons">
+      <button class="button button-secondary" value="cancel" autofocus>Cancel</button>
+      <button class="button button-danger" value="delete">Delete playlist</button>
+    </form>
+  </dialog>
   <dialog class="dialog" id="clear-dialog" aria-labelledby="clear-dialog-title">
     <div class="dialog-header">
       <h2 id="clear-dialog-title">Clear the queue?</h2>
       <button class="icon-button" type="button" data-close-dialog aria-label="Cancel"><svg class="icon"><use href="#close"/></svg></button>
     </div>
-    <p>This removes all tracks from the player. Your original files stay on your device.</p>
+    <p>This empties only the active playlist. Your original files stay on your device.</p>
     <form method="dialog" class="dialog-buttons">
       <button class="button button-secondary" value="cancel" autofocus>Cancel</button>
       <button class="button button-danger" value="clear">Clear queue</button>
@@ -841,6 +894,130 @@ let database = null;
 let saving = false;
 let needsSave = false;
 
+const search = byId("search");
+const shuffle = byId("shuffle");
+const playlist = byId("playlist");
+const listDialog = byId("playlist-dialog");
+const destination = byId("destination");
+const listName = byId("playlist-name");
+const copyQueue = byId("copy-queue");
+let playlists = [{ name: "Main queue", tracks: queue }];
+let activeList = 0;
+let originalOrder = null;
+let pendingTrack = null;
+
+function rememberList() {
+  Object.assign(playlists[activeList], { tracks: queue, currentId, originalOrder });
+}
+
+function switchList(index) {
+  activeList = index;
+  const list = playlists[index];
+  queue = list.tracks;
+  originalOrder = list.originalOrder ?? null;
+  search.value = "";
+  queueList.scrollTop = 0;
+  selectTrack(queue.find(track => track.id === list.currentId && hasAudio(track)) ?? queue.find(hasAudio));
+}
+
+function refreshLists() {
+  playlist.replaceChildren(...playlists.map((list, i) => new Option(list.name, i)));
+  playlist.value = String(activeList);
+  byId("delete-list").hidden = activeList === 0;
+}
+
+playlist.addEventListener("change", () => switchList(Number(playlist.value)));
+byId("delete-list").addEventListener("click", () => {
+  const dialog = byId("delete-dialog");
+  byId("delete-title").textContent = "Delete “" + playlists[activeList].name + "”?";
+  dialog.returnValue = "";
+  dialog.showModal();
+});
+byId("delete-dialog").addEventListener("close", event => {
+  if (activeList && event.target.returnValue === "delete") {
+    playlists.splice(activeList, 1);
+    switchList(0);
+  }
+});
+
+function updateNameField() {
+  listName.hidden = listName.disabled = destination.value !== "new";
+  listName.setCustomValidity("");
+}
+
+function openPlaylistDialog(track = null) {
+  pendingTrack = track;
+  byId("playlist-title").textContent = track ? "Add to playlist" : "New playlist";
+  byId("save-list").textContent = track ? "Add" : "Create";
+  destination.replaceChildren();
+  playlists.forEach((list, i) => {
+    if (track && !list.tracks.includes(track)) destination.add(new Option(list.name, i));
+  });
+  destination.hidden = !destination.length;
+  destination.add(new Option("New playlist…", "new"));
+  listName.value = "";
+  copyQueue.checked = false;
+  byId("copy-label").hidden = !!track || !queue.length;
+  updateNameField();
+  listDialog.showModal();
+}
+byId("new-list").addEventListener("click", () => openPlaylistDialog());
+destination.addEventListener("change", updateNameField);
+listName.addEventListener("input", () => listName.setCustomValidity(""));
+byId("playlist-form").addEventListener("submit", event => {
+  event.preventDefault();
+  let index = Number(destination.value);
+  if (destination.value === "new") {
+    const name = listName.value.trim();
+    if (!name || playlists.some(list => list.name.toLowerCase() === name.toLowerCase())) {
+      listName.setCustomValidity("Enter a unique playlist name.");
+      listName.reportValidity();
+      return;
+    }
+    index = playlists.length;
+    playlists.push({ name, tracks: copyQueue.checked ? [...queue] : [] });
+  }
+  listDialog.close();
+  if (pendingTrack) {
+    const list = playlists[index];
+    list.tracks.push(pendingTrack);
+    list.originalOrder?.push(pendingTrack.id);
+    pendingTrack = null;
+    refreshLists();
+    requestSave();
+    announce("Added to " + list.name + ".");
+  } else {
+    switchList(index);
+  }
+});
+
+search.addEventListener("input", () => {
+  queueList.scrollTop = 0;
+  renderQueue();
+  updatePlayback();
+});
+
+shuffle.addEventListener("click", () => {
+  if (originalOrder) {
+    const tracks = new Map(queue.map(track => [track.id, track]));
+    queue = originalOrder.map(id => tracks.get(id)).filter(Boolean);
+    originalOrder = null;
+  } else {
+    originalOrder = queue.map(track => track.id);
+    // Keep the loaded song first so Next visits every other song once.
+    const current = currentTrack();
+    queue = queue.filter(track => track !== current);
+    for (let i = queue.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+    if (current) queue.unshift(current);
+  }
+  render();
+  requestSave();
+  announce(originalOrder ? "Shuffled upcoming tracks." : "Original order restored.");
+});
+
 function formatTime(seconds) {
   const whole = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const minutes = Math.floor(whole / 60);
@@ -888,13 +1065,23 @@ function renderQueue() {
   const focusSelector = active?.classList.contains("track-options") ? ".track-options" : ".track-select";
   const scrollTop = queueList.scrollTop;
 
-  byId("queue-count").textContent = queue.length;
+  const terms = search.value.trim().toLowerCase().split(/\s+/);
+  const matches = queue.filter(track => {
+    const text = (track.title + " " + track.artist).toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+  byId("queue-count").textContent = matches.length === queue.length ? queue.length : matches.length + "/" + queue.length;
+  byId("search-tools").hidden = !queue.length;
+  byId("queue-tip").textContent = !matches.length ? "No matching tracks." :
+    search.value.trim() ? "Search filters the list. Playback uses the full queue." : queueTip;
+  shuffle.disabled = queue.filter(hasAudio).length < 2 && !originalOrder;
+  shuffle.setAttribute("aria-pressed", String(!!originalOrder));
   byId("empty-state").hidden = queue.length > 0;
   byId("queue-filled").hidden = queue.length === 0;
   clearButton.hidden = queue.length === 0;
   const rows = document.createDocumentFragment();
 
-  for (const track of queue) {
+  for (const track of matches) {
     const row = trackTemplate.content.firstElementChild.cloneNode(true);
     row.dataset.trackId = track.id;
     row.querySelector(".row-title").textContent = track.title;
@@ -967,6 +1154,7 @@ function renderDeck() {
 }
 
 function render() {
+  refreshLists();
   renderQueue();
   renderDeck();
 }
@@ -1101,21 +1289,28 @@ function trackFromFile(file) {
 }
 
 function addFiles(files) {
-  const existingTracks = new Map(queue.map((track) => [track.key, track]));
+  const existingTracks = new Map(playlists.flatMap(list => list.tracks).map(track => [track.key, track]));
+  const queued = new Set(queue);
   let added = 0;
   let restored = 0;
   let ignored = 0;
   let duplicates = 0;
 
   for (const file of files) {
-    const track = trackFromFile(file);
+    let track = trackFromFile(file);
     if (!track) {
       ignored++;
       continue;
     }
     const existing = existingTracks.get(track.key);
-    if (!existing) {
+    if (existing && !queued.has(existing)) {
+      if (!hasAudio(existing)) existing.file = track.file;
+      track = existing;
+    }
+    if (!queued.has(existing)) {
       queue.push(track);
+      queued.add(track);
+      originalOrder?.push(track.id);
       existingTracks.set(track.key, track);
       added++;
     } else if (!hasAudio(existing)) {
@@ -1127,6 +1322,7 @@ function addFiles(files) {
   }
 
   if (added || restored) {
+    search.value = "";
     if (!currentId) selectTrack(queue.find(hasAudio));
     else {
       render();
@@ -1146,6 +1342,7 @@ function moveTrack(id, destination) {
   if (index < 0 || destination < 0 || destination >= queue.length || destination === index) return;
   const [track] = queue.splice(index, 1);
   queue.splice(destination, 0, track);
+  originalOrder = null;
   render();
   requestSave();
   announce("Moved " + track.title + " to position " + (destination + 1) + ".");
@@ -1156,6 +1353,9 @@ function removeTrack(id) {
   if (index < 0) return;
   const wasPlaying = !audio.paused && !audio.ended;
   const [track] = queue.splice(index, 1);
+  if (originalOrder) originalOrder = originalOrder.filter(key => key !== id);
+  if (queue.length < 2) originalOrder = null;
+  if (!queue.length) search.value = "";
   const focusTrack = queue[index] ?? queue[index - 1] ?? null;
 
   if (id === currentId) {
@@ -1189,6 +1389,7 @@ function handleTrackAction(action) {
   const index = queue.findIndex((track) => track.id === id);
   const currentIndex = queue.findIndex((track) => track.id === currentId);
   trackDialog.close();
+  if (action === "playlist") return openPlaylistDialog(queue[index]);
   if (action === "remove") {
     removeTrack(id);
     return;
@@ -1270,7 +1471,21 @@ async function restoreQueue() {
       for (const track of await readRequest(tracks.getAll())) audioFiles.set(track.id, track.file);
     }
     if (Array.isArray(session?.entries)) {
-      queue = session.entries.map((entry) => ({ ...entry, file: audioFiles.get(entry.id) }));
+      const tracks = new Map(session.entries.map(entry => {
+        const demo = demoTracks.find(track => track.id === entry.id);
+        return [entry.id, { ...entry, ...demo, file: audioFiles.get(entry.id) }];
+      }));
+      // Older sessions stored just one flat queue.
+      if (session.playlists?.length) {
+        playlists = session.playlists.map(({ ids, ...list }) => ({
+          ...list, tracks: ids.map(id => tracks.get(id)).filter(Boolean)
+        }));
+        activeList = session.activeList;
+      } else {
+        playlists[0].tracks = [...tracks.values()];
+      }
+      queue = playlists[activeList].tracks;
+      originalOrder = playlists[activeList].originalOrder ?? null;
       repeat = repeatModes.includes(session.repeat) ? session.repeat : "off";
       const selected = queue.find((track) => track.id === session.currentId && hasAudio(track)) ?? queue.find(hasAudio);
       selectTrack(selected, { save: false });
@@ -1282,15 +1497,18 @@ async function restoreQueue() {
     database = null;
     storageState.textContent = "Browser storage is unavailable. Use the queue in this tab.";
   } finally {
-    demoButton.disabled = false;
+    refreshLists();
+    playlist.disabled = byId("new-list").disabled = demoButton.disabled = false;
   }
 }
 
 function requestSave() {
   // Keep queue order available even when there is no space left for another audio file.
-  const entries = queue.map(({ file, ...entry }) => entry);
+  rememberList();
+  const lists = playlists.map(({ tracks, ...list }) => ({ ...list, ids: tracks.map(track => track.id) }));
+  const entries = allTracks().map(({ file, url, ...entry }) => entry);
   try {
-    localStorage.setItem(queueStorageKey, JSON.stringify({ entries, currentId, repeat }));
+    localStorage.setItem(queueStorageKey, JSON.stringify({ entries, currentId, repeat, playlists: lists, activeList }));
   } catch {
     storageState.textContent = "Browser storage is unavailable. Use the queue in this tab.";
     return;
@@ -1345,13 +1563,17 @@ function updateStorageMessage(unsaved, missing) {
   }
 }
 
+function allTracks() {
+  return [...new Map(playlists.flatMap(list => list.tracks).map(track => [track.id, track])).values()];
+}
+
 async function saveQueue() {
   saving = true;
   try {
     while (database && needsSave) {
       needsSave = false;
       const db = database;
-      const snapshot = [...queue];
+      const snapshot = allTracks();
       const stored = await pruneStoredAudio(db);
       let unsaved = 0;
       for (const track of snapshot) {
@@ -1384,7 +1606,7 @@ fileInput.addEventListener("change", () => {
 
 demoButton.addEventListener("click", () => {
   if (queue.length) return;
-  queue = demoTracks.map((track) => ({ ...track }));
+  queue = demoTracks.map(demo => allTracks().find(track => track.id === demo.id) ?? { ...demo });
   selectTrack(queue[0], { start: true });
 });
 queueList.addEventListener("click", (event) => {
@@ -1412,6 +1634,8 @@ clearButton.addEventListener("click", () => {
 clearDialog.addEventListener("close", () => {
   if (clearDialog.returnValue !== "clear") return;
   queue = [];
+  originalOrder = null;
+  search.value = "";
   repeat = "off";
   selectTrack(null);
   document.querySelector("[data-add-files]").focus({ preventScroll: true });
@@ -1535,7 +1759,7 @@ audio.addEventListener("ended", () => {
 });
 
 const dragSupported = matchMedia("(pointer: fine)").matches;
-byId("queue-tip").textContent = dragSupported
+const queueTip = dragSupported
   ? "Drag tracks to reorder or open track options."
   : "Open track options to reorder or remove a song.";
 if (!dragSupported) document.querySelector("#empty-state p").textContent = "Choose audio files from your device.";
